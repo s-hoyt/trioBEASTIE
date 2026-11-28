@@ -3,6 +3,9 @@
 
 import sys
 import pandas as pd 
+from pathlib import Path
+import multiprocessing
+import functools
 
 het_list = ["0|1", "1|0", "0/1", "1/0"]
 
@@ -33,6 +36,8 @@ def load_ensembl(data_path, version):
 #   or a denovo variant
 #so these are removed from the vcf file
 def filter_vcf_valid(vcf_path, family_id, indiv_ids):
+    homo_ref = ["0|0", "0/0"]
+    homo_alt = ["1|1", "1/1"]
     child_id, mother_id, father_id = indiv_ids
     trio_vcf = pd.read_csv(vcf_path + family_id + ".wasp.biallelic.het.wheader.vcf", 
                             #compression = 'gzip', 
@@ -40,44 +45,24 @@ def filter_vcf_valid(vcf_path, family_id, indiv_ids):
                             names = ["chr", "position", "name", "ref", "alt", 
                                     "qual", "filter", "info", "format", child_id, mother_id, father_id],
                             usecols = ["chr", "position", "ref", "alt", child_id, mother_id, father_id])
+
     #keep track of which rows will need to be removed
     indices_to_drop = []
-    #if at least one parent is homozygous alternate, then child can not be homozygous reference
-    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id] == "1|1") | (trio_vcf[father_id] == "1|1")) & \
-                                      (trio_vcf[child_id] == "0|0")].index))
-    #if both parents are homozygous ref, then child can not be heterozygous
-    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id] == "0|0") & (trio_vcf[father_id] == "0|0")) & \
-                                      ((trio_vcf[child_id] == "0|1") | (trio_vcf[child_id] == "1|0"))].index))
-    #if at least one parent is homozygous reference, child can not be homozygous alternate
-    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id] == "0|0") | (trio_vcf[father_id] == "0|0")) & \
-                                      (trio_vcf[child_id] == "1|1")].index))
-    #if both parents are homozygous alternate, then child can not be heterozygous
-    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id] == "1|1") & (trio_vcf[father_id] == "1|1")) & \
-                                      ((trio_vcf[child_id] == "0|1") | (trio_vcf[child_id] == "1|0"))].index))
+    #EDIT NOVEMBER 27 2026: Don't filter out the vcf ahead of time. make the tsv w/ de novos for future reference
+    #   then filter the tsv before making essex
+    # #if at least one parent is homozygous alternate, then child can not be homozygous reference
+    # indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_alt)) | (trio_vcf[father_id].isin(homo_alt))) & \
+    #                                   (trio_vcf[child_id].isin(homo_ref))].index))
+    # #if both parents are homozygous ref, then child can not be heterozygous
+    # indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_ref)) & (trio_vcf[father_id].isin(homo_ref))) & \
+    #                                   (trio_vcf[child_id].isin(het_list))].index))
+    # #if at least one parent is homozygous reference, child can not be homozygous alternate
+    # indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_ref)) | (trio_vcf[father_id].isin(homo_ref))) & \
+    #                                   (trio_vcf[child_id].isin(homo_alt))].index))
+    # #if both parents are homozygous alternate, then child can not be heterozygous
+    # indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_alt)) & (trio_vcf[father_id].isin(homo_alt))) & \
+    #                                   (trio_vcf[child_id].isin(het_list))].index))
     return(trio_vcf.drop(indices_to_drop))
-
-def temp_filter_tsv_valid(tsv_path, family_id, indiv_ids):
-    homo_ref = ["0|0", "0/0"]
-    homo_alt = ["1|1", "1/1"]
-
-    child_id, mother_id, father_id = indiv_ids
-    trio_vcf = pd.read_csv(tsv_path + family_id + ".tsv", sep = "\t")
-    #keep track of which rows will need to be removed
-    indices_to_drop = []
-    #if at least one parent is homozygous alternate, then child can not be homozygous reference
-    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_alt)) | (trio_vcf[father_id].isin(homo_alt))) & \
-                                      (trio_vcf[child_id].isin(homo_ref))].index))
-    #if both parents are homozygous ref, then child can not be heterozygous
-    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_ref)) & (trio_vcf[father_id].isin(homo_ref))) & \
-                                      (trio_vcf[child_id].isin(het_list))].index))
-    #if at least one parent is homozygous reference, child can not be homozygous alternate
-    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_ref)) | (trio_vcf[father_id].isin(homo_ref))) & \
-                                      (trio_vcf[child_id].isin(homo_alt))].index))
-    #if both parents are homozygous alternate, then child can not be heterozygous
-    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_alt)) & (trio_vcf[father_id].isin(homo_alt))) & \
-                                      (trio_vcf[child_id].isin(het_list))].index))
-    return(trio_vcf.drop(indices_to_drop))
-
 
 #get the pileups from all the individuals in the trio
 #the pileups were generated from the same vcf/positions file, 
@@ -86,8 +71,8 @@ def temp_filter_tsv_valid(tsv_path, family_id, indiv_ids):
 def merge_pileups(pileup_path, indiv_ids):
     child_id, mother_id, father_id = indiv_ids
     pileups = {}
-    for id,indiv in zip([child_id, mother_id, father_id],["child", "father", "mother"]):
-        pileup = pd.read_csv(pileup_path + id + ".pileup", 
+    for id,indiv in zip([child_id, mother_id, father_id],["child", "mother", "father"]):
+        pileup = pd.read_csv(pileup_path + id + ".pileup.gz", 
                                 sep = "\t", header = None,
                                 names = ["chr", "position", "ref_allele", "read_depth", "alleles", "scores"])
         ref_count = pileup["alleles"].str.count(r"\.|,")
@@ -226,14 +211,7 @@ def make_essex_from_pileup(trio_vcf, pileups_merged, essex_out_dir, family_id, i
     file.close()
     #all_sites_table.to_csv("/hpc/group/majoroslab/stephanie/ceph1463/essex_files_denovo/" + trio + ".rnaseq.tsv", sep = "\t", index = False)
 
-def make_tsv_from_pileup(trio_vcf, pileups_merged, tsv_out_dir, family_id,
-                ensembl_transcripts, ensembl_exons):
-    #GOAL: tsv files with info about all overlapping variants assigned to their transcripts
-    #   even if triple het and even if no overlapping reads, or trimmed for being too close, 
-    #   so we have a record of everything
-    
-    all_sites_table = pd.DataFrame()
-    
+def loop_over_transcripts(ensembl_transcripts, trio_vcf, pileups_merged, ensembl_exons):
     for gene in range(len(ensembl_transcripts)):
         chr = "chr" + str(ensembl_transcripts.loc[gene, "seqname"])
         transcript_id = ensembl_transcripts.loc[gene, "transcript_id"]
@@ -252,8 +230,41 @@ def make_tsv_from_pileup(trio_vcf, pileups_merged, tsv_out_dir, family_id,
             res = res.drop_duplicates().reset_index(drop = True)
             res["transcript_id"] = transcript_id
             #save to all_sites table
-            all_sites_table = pd.concat([all_sites_table, res], ignore_index = True)
-    all_sites_table.to_csv(tsv_out_dir + family_id + ".tsv", sep = "\t", index = False)
+            return res
+
+def make_tsv_from_pileup(trio_vcf, pileups_merged, tsv_out_dir, family_id,
+                ensembl_transcripts, ensembl_exons, n_processes = 4):
+    #GOAL: tsv files with info about all overlapping variants assigned to their transcripts
+    #   even if triple het and even if no overlapping reads, or trimmed for being too close, 
+    #   so we have a record of everything
+    
+    all_sites_table = pd.DataFrame()
+
+    pool = multiprocessing.Pool(n_processes)
+    #all_sites_table = zip(*pool.map(loop_over_transcripts, range(len(ensembl_transcripts))))
+    all_sites_table = zip(*pool.starmap(loop_over_transcripts, zip(trio_vcf, pileups_merged, ensembl_transcripts, ensembl_exons)), range(20))
+    print(all_sites_table)
+    
+    # for gene in range(len(ensembl_transcripts)):
+    #     chr = "chr" + str(ensembl_transcripts.loc[gene, "seqname"])
+    #     transcript_id = ensembl_transcripts.loc[gene, "transcript_id"]
+    #     #use all exons, even if the annotations overlap or are duplicated. then de-duplicate variants across all annotatations.
+    #     this_gene = ensembl_exons.loc[ensembl_exons["transcript_id"] == transcript_id].reset_index(drop = True)
+    #     res = pd.DataFrame()
+    #     for ex in range(len(this_gene)):
+    #         start_ex = this_gene.loc[ex, "start"]
+    #         end_ex = this_gene.loc[ex, "end"]
+    #         vcf_res_ex = trio_vcf[(trio_vcf["chr"] == chr) & (trio_vcf["position"] >= start_ex) & (trio_vcf["position"] <= end_ex)]
+    #         pileup_res_ex = pileups_merged[(pileups_merged["chr"] == chr) & (pileups_merged["position"] >= start_ex) & (pileups_merged["position"] <= end_ex)]
+    #         res_ex = pileup_res_ex.merge(vcf_res_ex, on = ["chr", "position"], how = "outer") #version for all_sites_table
+    #         res = pd.concat([res, res_ex])
+    #     if len(res) > 0:
+    #         #deduplicate variants in case exon annotations overlap
+    #         res = res.drop_duplicates().reset_index(drop = True)
+    #         res["transcript_id"] = transcript_id
+    #         #save to all_sites table
+    #         all_sites_table = pd.concat([all_sites_table, res], ignore_index = True)
+    # all_sites_table.to_csv(tsv_out_dir + family_id + ".tsv", sep = "\t", index = False)
 
 def make_essex_from_tsv(tsv_out_dir, essex_out_dir, family_id, indiv_ids, remove = True):
     child_id, mother_id, father_id = indiv_ids
@@ -286,42 +297,168 @@ def make_essex_from_tsv(tsv_out_dir, essex_out_dir, family_id, indiv_ids, remove
         file.flush() 
     file.close()
 
+def temp_make_essex_from_tsv(tsv_out_dir, essex_out_dir, family_id, indiv_ids, remove = True):
+    child_id, mother_id, father_id = indiv_ids
+
+    file = open(essex_out_dir + family_id + ".essex", "w")
+    sites_df = pd.read_csv(tsv_out_dir + family_id + ".tsv", sep = "\t").dropna().reset_index(drop = True)
+    sites_df = sites_df.loc[(sites_df[child_id] != "./.") & \
+                                (sites_df[mother_id] != "./.") & \
+                                (sites_df[father_id] != "./.")].reset_index(drop=True)
+
+    for transcript_id in list(sites_df["transcript_id"].unique()):
+        this_transcript = sites_df.loc[sites_df["transcript_id"] == transcript_id].dropna().reset_index(drop = True)
+        this_transcript = trim(this_transcript, indiv_ids, remove_tri_het = remove)
+        if len(this_transcript) == 0: continue
+        file.write("(gene " + transcript_id + "\n")
+        for site in range(len(this_transcript)):
+            site_num = this_transcript.loc[site, "position"]
+
+            mother_reads = [str(int(this_transcript.loc[site, "ref_count_father"])), 
+                                str(int(this_transcript.loc[site, "alt_count_father"]))]
+            if this_transcript.loc[site, mother_id] in het_list: mother_geno = ["0", "1"]
+            else: mother_geno = [this_transcript.loc[site, mother_id][0], 
+                                    this_transcript.loc[site, mother_id][2]]
+
+            father_reads = [str(int(this_transcript.loc[site, "ref_count_mother"])), 
+                                str(int(this_transcript.loc[site, "alt_count_mother"]))]
+            if this_transcript.loc[site, father_id] in het_list: father_geno = ["0", "1"]
+            else: father_geno = [this_transcript.loc[site, father_id][0],
+                                    this_transcript.loc[site, father_id][2]]
+
+            child_reads = [str(int(this_transcript.loc[site, "ref_count_child"])), 
+                            str(int(this_transcript.loc[site, "alt_count_child"]))]
+            if this_transcript.loc[site, child_id] in het_list: child_geno = ["0", "1"]
+            else: child_geno = [this_transcript.loc[site, child_id][0],
+                                    this_transcript.loc[site, child_id][2]]
+
+            file.write("\t" + "(site " + str(site_num) + \
+                    "  (genotypes (mother " + mother_geno[0] + " " + mother_geno[1] + \
+                            ") (father " + father_geno[0] + " " + father_geno[1] + \
+                            ") (child " + child_geno[0] + " " + child_geno[1] + ")) \n")
+            file.write("\t\t" + \
+                " (counts (mother " + mother_reads[0] + " " + mother_reads[1] + \
+                    ") (father " + father_reads[0] + " " + father_reads[1] + \
+                    ") (child " + child_reads[0] + " " + child_reads[1] + "))) \n")
+        file.write(") \n")
+        file.flush() 
+    file.close()
+
+def temp_filter_tsv(tsv_out_dir, family_id, indiv_ids):
+    homo_ref = ["0|0", "0/0"]
+    homo_alt = ["1|1", "1/1"]
+    child_id, mother_id, father_id = indiv_ids
+    trio_vcf = pd.read_csv(tsv_out_dir + family_id + ".tsv", sep = "\t").dropna().reset_index(drop = True)
+
+    #keep track of which rows will need to be removed
+    indices_to_drop = []
+    #if at least one parent is homozygous alternate, then child can not be homozygous reference
+    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_alt)) | (trio_vcf[father_id].isin(homo_alt))) & \
+                                      (trio_vcf[child_id].isin(homo_ref))].index))
+    #if both parents are homozygous ref, then child can not be heterozygous
+    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_ref)) & (trio_vcf[father_id].isin(homo_ref))) & \
+                                      (trio_vcf[child_id].isin(het_list))].index))
+    #if at least one parent is homozygous reference, child can not be homozygous alternate
+    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_ref)) | (trio_vcf[father_id].isin(homo_ref))) & \
+                                      (trio_vcf[child_id].isin(homo_alt))].index))
+    #if both parents are homozygous alternate, then child can not be heterozygous
+    indices_to_drop += (list(trio_vcf[((trio_vcf[mother_id].isin(homo_alt)) & (trio_vcf[father_id].isin(homo_alt))) & \
+                                      (trio_vcf[child_id].isin(het_list))].index))
+    trio_vcf.drop(indices_to_drop).to_csv(tsv_out_dir + family_id + ".tsv", sep = "\t", index = False)
+
+def merge_tables(ensembl_transcripts, ensembl_exons, filtered_vcf, pileups_merged):
+    #all I'm actually getting from ensembl transcripts, is the transcript ID so I can just pull that list
+    #   and then group ensembl_exons by those names.
+    transcript_id_s = list(set(ensembl_transcripts["transcript_id"]))
+    valid_transcript_exons = ensembl_exons.loc[ensembl_exons["transcript_id"].isin(transcript_id_s)].reset_index(drop = True)
+    valid_transcript_exons["chr"] = ["chr" + str(s) for s in valid_transcript_exons["seqname"]]
+    valid_transcript_exons = valid_transcript_exons[["transcript_id", "chr", "start", "end"]]
+    merged_vcf_pileup = filtered_vcf.merge(pileups_merged, on = ["chr", "position"], how = "inner")
+    
+    full_gen_res = pd.DataFrame()
+
+    #try looking at one chromosome to make the merge more reasonable
+    for this_chr in ["chr" + str(x) for x in range(1, 23)]:
+        test_exons = valid_transcript_exons.loc[valid_transcript_exons["chr"] == this_chr].sort_values("start").reset_index(drop = True)
+        test_v_p = merged_vcf_pileup.loc[merged_vcf_pileup["chr"] == this_chr]
+        #slice each dataframe into chunks by position and then merge the chunks all-way then filter then re-concat the chunks
+        test_re_concat = pd.DataFrame()
+        #first chunk of 10: i = 3354
+        num_batch = 10
+        batch_size = int(len(test_exons)/num_batch) + 1
+        #i feel like there's an off by one error hidden in here. just print all i_mins and i_maxs to check
+        for i in range(0, num_batch):
+            i_min = batch_size * i
+            i_max = (batch_size * (i + 1))
+            this_batch_exons = test_exons.loc[i_min:i_max,] #might need to be resetting some indices
+            min_exon_start = min(this_batch_exons["start"])
+            max_exon_end = max(this_batch_exons["end"]) #not just taking the last one in case sorting by start isnt same as sorting by end
+            this_batch_v_p = test_v_p.loc[(test_v_p["position"] >= min_exon_start) & (test_v_p["position"] <= max_exon_end)] #might need to be resetting some indices
+            init_merge_batch = this_batch_exons.merge(this_batch_v_p, on = "chr")
+            valid_merge_batch = init_merge_batch.loc[(init_merge_batch["position"] >= init_merge_batch["start"]) & (init_merge_batch["position"] <= init_merge_batch["end"])]
+            #mb reset indices again ^
+            #concat or add to list or something
+            #this will be so much faster yay im so excited !!
+            test_re_concat = pd.concat([test_re_concat, valid_merge_batch])
+        #and then add to a bigger dataframe with all chromosomes
+        full_gen_res = pd.concat([full_gen_res, test_re_concat.drop_duplicates().reset_index(drop = True)])
+    #and then full_gen_res is the tsv !
+    full_gen_res.to_csv()
+
+    
 def main():
-    #args = sys.argv[1:]
-    # if len(args) != ????:
-    #     print("expected arguments are: \n \
-    #             <ensembl gtf file> \
-    #             <child id> <mother id> <father id>")
+    args = sys.argv[1:]
+    if len(args) != 8:
+        exit("expected arguments are: \n \
+                <vcf_path> <family_id> \n \
+                <pileup_path> <rna_id_c> <rna_id_m> <rna_id_f>\n \
+                <tsv_out_dir> \n \
+                <essex_out_dir> \n")
+        #later: add load_ensembl params so these code is more sharable
+
+    (vcf_path, family_id, \
+        pileup_path, rna_id_c, rna_id_m, rna_id_f, \
+        tsv_out_dir, \
+        essex_out_dir) = args
 
     #inputs for load_ensembl
     data_path = "/data/allenlab/stephanie/hg38_reference_files/"
     version = "116"
 
     #inputs for filter_vcf_valid
-    vcf_path = "/data/allenlab/stephanie/sickkids/gs_vcfs/"
-    family_id = "CMC_03"
+    #vcf_path = "/data/allenlab/stephanie/sickkids/gs_vcfs/"
+    #family_id = "CMC_03"
     geno_indiv_ids = [family_id + "_0" + str(i) for i in range(1, 4)]
 
     #inputs for merge_pileups
-    pileup_path = "/data/allenlab/stephanie/sickkids/test/"
+    #pileup_path = "/data/allenlab/stephanie/sickkids/test/"
     #in order of child, mother, father
     #rna_indiv_ids = ["21_11709", "21_11708", "21_11707"]
+    rna_indiv_ids = [rna_id_c, rna_id_m, rna_id_f]
 
     #inputs for make_tsv_from_pileup
-    tsv_out_dir = "/data/allenlab/stephanie/sickkids/test/"
+    #tsv_out_dir = "/data/allenlab/stephanie/sickkids/test/"
 
     #inputs for make_essex_from_tsv
-    essex_out_dir = "/data/allenlab/stephanie/sickkids/test/"
+    #essex_out_dir = "/data/allenlab/stephanie/sickkids/test/"
 
     #call funcs here
-    #ensembl_transcripts, ensembl_exons = load_ensembl(data_path, version)
-    #filtered_vcf = filter_vcf_valid(vcf_path, family_id, geno_indiv_ids)
-    #pileups_merged = merge_pileups(pileup_path, rna_indiv_ids)
-    #make_tsv_from_pileup(filtered_vcf, pileups_merged, tsv_out_dir, family_id, ensembl_transcripts, ensembl_exons)
-    filtered_tsv = temp_filter_tsv_valid(tsv_out_dir, family_id, geno_indiv_ids)
-    filtered_tsv.to_csv(tsv_out_dir + family_id + ".tsv", sep = "\t", index = False)
-    make_essex_from_tsv(tsv_out_dir, essex_out_dir, family_id, geno_indiv_ids, remove = True)
-
+    #step 0: check if tsv exists yet - if not, move to step 1. if yes, move to making essex
+    if not Path(tsv_out_dir + family_id + ".tsv").exists():
+        #step 1: load in the reference data (transcript/exon boundaries)
+        ensembl_transcripts, ensembl_exons = load_ensembl(data_path, version)
+        #step 2: filter the vcf down to phaseable sites (no de novos)
+        filtered_vcf = filter_vcf_valid(vcf_path, family_id, geno_indiv_ids)
+        #step 3: merge pileups
+        pileups_merged = merge_pileups(pileup_path, rna_indiv_ids)
+        #step 4: generate tsv from pileup - this writes a file
+        make_tsv_from_pileup(filtered_vcf, pileups_merged, tsv_out_dir, family_id, ensembl_transcripts, ensembl_exons)
+        #alt step 4: instead of looping over transcripts and looking up in other tables, merge tables.
+        all_data = merge_tables(ensembl_transcripts, ensembl_exons, filtered_vcf, pileups_merged)
+    #step 5: make essex from tsv
+    #make_essex_from_tsv(tsv_out_dir, essex_out_dir, family_id, geno_indiv_ids, remove = True)
+    #temp_filter_tsv(tsv_out_dir, family_id, geno_indiv_ids)
+    #temp_make_essex_from_tsv(tsv_out_dir, essex_out_dir, family_id, geno_indiv_ids, remove = True)
 
 if __name__ == "__main__":
     main()
